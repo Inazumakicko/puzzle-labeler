@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>퍼즐 라벨러</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root { --bg: #17212b; --fg: #f5f5f5; --sub: #9aa7b3; --card: #232e3c; --line: #3a4756; --acc: #5eb5f7; --ok: #4fae4e; --warn: #e8a13a; --bad: #e0605a; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 15px/1.4 system-ui, -apple-system, "Malgun Gothic", sans-serif; overscroll-behavior: none; }
+  body { display: flex; flex-direction: column; align-items: center; padding: 10px 10px 14px; user-select: none; -webkit-user-select: none; }
+  h1 { font-size: 15px; margin: 2px 0 2px; font-weight: 600; }
+  #hint { color: var(--sub); font-size: 12.5px; margin-bottom: 8px; text-align: center; }
+  #grid { display: grid; gap: 3px; background: var(--line); padding: 3px; border-radius: 8px; touch-action: none; }
+  .cell { position: relative; background: #101820; border-radius: 4px; overflow: hidden; }
+  .cell::before { content: attr(data-l); position: absolute; left: 5px; top: 2px; font-size: 12px; color: var(--sub); z-index: 0; }
+  .cell.over, .slot.over { outline: 3px solid var(--acc); outline-offset: -3px; }
+  #tray { display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px; width: 100%; max-width: 420px; margin-top: 12px; min-height: 58px; padding: 5px; background: var(--card); border-radius: 8px; touch-action: none; }
+  .slot { position: relative; aspect-ratio: 1; border-radius: 4px; background: #101820; }
+  .piece { position: absolute; inset: 0; background-repeat: no-repeat; border-radius: 3px; touch-action: none; cursor: grab; z-index: 1; }
+  .piece.sel { outline: 3px solid var(--warn); outline-offset: -3px; }
+  .piece .n { position: absolute; right: 3px; bottom: 1px; font-size: 11px; font-weight: 700; color: #fff; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+  #ghost { position: fixed; pointer-events: none; z-index: 10; opacity: .9; border-radius: 4px; background-repeat: no-repeat; box-shadow: 0 4px 14px rgba(0,0,0,.5); display: none; }
+  #btns { display: flex; gap: 8px; width: 100%; max-width: 420px; margin-top: 14px; }
+  button { flex: 1; border: 0; border-radius: 8px; padding: 12px 6px; font: inherit; font-weight: 600; color: #fff; background: var(--card); }
+  button:active { filter: brightness(1.2); }
+  #ok { flex: 2; background: var(--ok); }
+  #ok:disabled { background: #3a4756; color: var(--sub); }
+  #drop { color: var(--bad); }
+  #msg { margin-top: 10px; font-size: 12.5px; color: var(--sub); text-align: center; word-break: break-all; }
+</style>
+</head>
+<body>
+<h1 id="title">퍼즐 라벨러</h1>
+<div id="hint">조각을 끌거나, 조각을 누른 뒤 칸을 누르세요</div>
+<div id="grid"></div>
+<div id="tray"></div>
+<div id="btns">
+  <button id="ok" disabled>확정</button>
+  <button id="reset">추정대로</button>
+  <button id="skip">건너뛰기</button>
+  <button id="drop">버림</button>
+</div>
+<div id="msg"></div>
+<div id="ghost"></div>
+<script>
+(function () {
+  var tg = window.Telegram && window.Telegram.WebApp;
+  if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
+  var $ = function (id) { return document.getElementById(id); };
+
+  // 자료: 주소의 #d=... 또는 ?d=...  =  <id>.<cols>.<추정 6자리 또는 0>.<조각 한 변 px>.<webp base64url>
+  function findData() {
+    var srcs = [location.hash.replace(/^#/, ''), location.search.replace(/^\?/, '')];
+    for (var i = 0; i < srcs.length; i++) {
+      var parts = srcs[i].split('&');
+      for (var j = 0; j < parts.length; j++) {
+        if (parts[j].indexOf('d=') === 0) return { raw: decodeURIComponent(parts[j].slice(2)), from: i === 0 ? '#' : '?' };
+      }
+    }
+    return null;
+  }
+  var found = findData();
+  if (!found) {
+    $('hint').textContent = '';
+    $('msg').textContent = '문제 자료가 없습니다. 텔레그램에서 "라벨" 을 보낸 뒤 [라벨러 열기] 버튼으로 열어 주세요. (주소 길이 ' + location.href.length + ')';
+    $('btns').style.display = 'none';
+    return;
+  }
+  var f = found.raw.split('.');
+  var pid = f[0], cols = parseInt(f[1], 10), guess = f[2], tile = parseInt(f[3], 10);
+  var b64 = f.slice(4).join('.').replace(/-/g, '+').replace(/_/g, '/');
+  var rows = 6 / cols;
+  var sprite = 'data:image/webp;base64,' + b64;
+  $('title').textContent = '퍼즐 ' + pid;
+
+  var W = Math.min(window.innerWidth - 26, 420);
+  var H = Math.max(260, window.innerHeight - 250);
+  var cs = Math.floor(Math.min((W - 3 * (cols + 1)) / cols, (H - 3 * (rows + 1)) / rows));
+  var grid = $('grid'), tray = $('tray');
+  grid.style.gridTemplateColumns = 'repeat(' + cols + ', ' + cs + 'px)';
+
+  var cells = [], slots = [], pieces = [], where = {};   // where[piece] = 'c0'..'c5' | 't0'..'t5'
+  function paint(el, p, size) {
+    el.style.backgroundImage = 'url(' + sprite + ')';
+    el.style.backgroundSize = (size * 6) + 'px ' + size + 'px';
+    el.style.backgroundPosition = (-(p - 1) * size) + 'px 0';
+  }
+  for (var i = 0; i < 6; i++) {
+    var c = document.createElement('div');
+    c.className = 'cell'; c.style.width = cs + 'px'; c.style.height = cs + 'px';
+    c.dataset.l = 'ABCDEF'[i]; c.dataset.k = 'c' + i;
+    grid.appendChild(c); cells.push(c);
+    var s = document.createElement('div');
+    s.className = 'slot'; s.dataset.k = 't' + i;
+    tray.appendChild(s); slots.push(s);
+  }
+  function holder(k) { return k[0] === 'c' ? cells[+k.slice(1)] : slots[+k.slice(1)]; }
+  function at(k) { for (var p = 1; p <= 6; p++) if (where[p] === k) return p; return 0; }
+  function put(p, k) {
+    var h = holder(k), el = pieces[p];
+    h.appendChild(el);
+    paint(el, p, h.getBoundingClientRect().width);
+    where[p] = k;
+  }
+  function move(p, k) {              // 자리에 다른 조각이 있으면 서로 바꿈
+    var from = where[p], other = at(k);
+    if (from === k) return;
+    if (other) put(other, from);
+    put(p, k);
+    refresh();
+  }
+  function arrange(g) {
+    for (var p = 1; p <= 6; p++) put(p, 't' + (p - 1));
+    if (g && /^[1-6]{6}$/.test(g)) for (var i = 0; i < 6; i++) put(+g[i], 'c' + i);
+    refresh();
+  }
+  function answer() {
+    var s = '';
+    for (var i = 0; i < 6; i++) { var p = at('c' + i); if (!p) return null; s += p; }
+    return s;
+  }
+  function refresh() {
+    var a = answer();
+    $('ok').disabled = !a;
+    $('ok').textContent = a ? '확정 ' + a : '확정 (칸을 다 채우세요)';
+  }
+
+  var sel = 0, drag = null, ghost = $('ghost');
+  function select(p) {
+    if (sel) pieces[sel].classList.remove('sel');
+    sel = p;
+    if (p) pieces[p].classList.add('sel');
+  }
+  function targetAt(x, y) {
+    var el = document.elementFromPoint(x, y);
+    while (el && el !== document.body) {
+      if (el.dataset && el.dataset.k) return el;
+      el = el.parentNode;
+    }
+    return null;
+  }
+  function clearOver() { var o = document.querySelectorAll('.over'); for (var i = 0; i < o.length; i++) o[i].classList.remove('over'); }
+  for (var p = 1; p <= 6; p++) (function (p) {
+    var el = document.createElement('div');
+    el.className = 'piece';
+    var n = document.createElement('span'); n.className = 'n'; n.textContent = p; el.appendChild(n);
+    pieces[p] = el;
+    el.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      drag = { p: p, x: e.clientX, y: e.clientY, moved: false };
+      try { el.setPointerCapture(e.pointerId); } catch (x) {}
+    });
+    el.addEventListener('pointermove', function (e) {
+      if (!drag || drag.p !== p) return;
+      if (!drag.moved && Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 8) {
+        drag.moved = true;
+        select(0);
+        ghost.style.width = ghost.style.height = cs + 'px';
+        paint(ghost, p, cs);
+        ghost.style.display = 'block';
+        el.style.opacity = .25;
+      }
+      if (drag.moved) {
+        ghost.style.left = (e.clientX - cs / 2) + 'px';
+        ghost.style.top = (e.clientY - cs / 2) + 'px';
+        clearOver();
+        ghost.style.display = 'none';
+        var t = targetAt(e.clientX, e.clientY);
+        ghost.style.display = 'block';
+        if (t) t.classList.add('over');
+      }
+    });
+    function end(e) {
+      if (!drag || drag.p !== p) return;
+      var d = drag; drag = null;
+      el.style.opacity = '';
+      ghost.style.display = 'none';
+      clearOver();
+      if (d.moved) {
+        var t = targetAt(e.clientX, e.clientY);
+        if (t) move(p, t.dataset.k);
+      } else if (sel && sel !== p) {        // 조각을 고른 상태에서 다른 조각을 누름 = 자리 바꿈
+        var s = sel; select(0); move(s, where[p]);
+      } else {
+        select(sel === p ? 0 : p);
+      }
+    }
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', function () { if (drag && drag.p === p) { drag = null; el.style.opacity = ''; ghost.style.display = 'none'; clearOver(); } });
+  })(p);
+  function tapHolder(e) {
+    var h = e.currentTarget;
+    if (e.target !== h) return;            // 조각 위 누름은 조각이 처리
+    if (sel) { var s = sel; select(0); move(s, h.dataset.k); }
+  }
+  for (var i = 0; i < 6; i++) { cells[i].addEventListener('click', tapHolder); slots[i].addEventListener('click', tapHolder); }
+
+  function sendOut(obj) {
+    var s = JSON.stringify(obj);
+    if (tg && tg.sendData && tg.initData !== undefined && tg.platform && tg.platform !== 'unknown') {
+      try { tg.sendData(s); return; } catch (e) {}
+    }
+    $('msg').textContent = '텔레그램 밖에서 열려 자동 전송이 안 됩니다. 대화방에 이 숫자를 보내세요: ' + (obj.m || s);
+  }
+  $('ok').addEventListener('click', function () { var a = answer(); if (a) sendOut({ id: pid, m: a }); });
+  $('skip').addEventListener('click', function () { sendOut({ id: pid, skip: 1 }); });
+  $('drop').addEventListener('click', function () { sendOut({ id: pid, drop: 1 }); });
+  $('reset').addEventListener('click', function () { select(0); arrange(guess); });
+  if (!/^[1-6]{6}$/.test(guess)) $('reset').textContent = '처음으로';
+
+  var img = new Image();
+  img.onload = function () { arrange(guess); };
+  img.onerror = function () { $('msg').textContent = '조각 그림을 읽지 못했습니다 (자료 ' + found.from + ' ' + found.raw.length + '자).'; };
+  img.src = sprite;
+})();
+</script>
+</body>
+</html>
