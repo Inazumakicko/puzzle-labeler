@@ -50,7 +50,7 @@
   if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
   var $ = function (id) { return document.getElementById(id); };
 
-  // 자료: 주소의 #d=... 또는 ?d=...  =  <id>.<cols>.<추정 6자리 또는 0>.<조각 한 변 px>.<webp base64url>
+  // 자료: 주소의 #d=... 또는 ?d=...  =  <id>.<열x행 (옛 형식: 열만, 6조각)>.<추정 n자리 또는 0>.<조각 한 변 px>.<webp base64url>
   function findData() {
     var srcs = [location.hash.replace(/^#/, ''), location.search.replace(/^\?/, '')];
     for (var i = 0; i < srcs.length; i++) {
@@ -69,9 +69,12 @@
     return;
   }
   var f = found.raw.split('.');
-  var pid = f[0], cols = parseInt(f[1], 10), guess = f[2], tile = parseInt(f[3], 10);
+  var pid = f[0], gs = f[1].split('x'), cols = parseInt(gs[0], 10), guess = f[2], tile = parseInt(f[3], 10);
   var b64 = f.slice(4).join('.').replace(/-/g, '+').replace(/_/g, '/');
-  var rows = 6 / cols;
+  var rows = gs.length > 1 ? parseInt(gs[1], 10) : 6 / cols;
+  var N = cols * rows;                       // 6 또는 8
+  var LET = 'ABCDEFGH', DIG = '12345678'.slice(0, N);
+  function okGuess(g) { return !!g && g.length === N && g.split('').sort().join('') === DIG; }
   var sprite = 'data:image/webp;base64,' + b64;
   $('title').textContent = '퍼즐 ' + pid;
 
@@ -84,20 +87,21 @@
   var cells = [], slots = [], pieces = [], where = {};   // where[piece] = 'c0'..'c5' | 't0'..'t5'
   function paint(el, p, size) {
     el.style.backgroundImage = 'url(' + sprite + ')';
-    el.style.backgroundSize = (size * 6) + 'px ' + size + 'px';
+    el.style.backgroundSize = (size * N) + 'px ' + size + 'px';
     el.style.backgroundPosition = (-(p - 1) * size) + 'px 0';
   }
-  for (var i = 0; i < 6; i++) {
+  tray.style.gridTemplateColumns = 'repeat(' + N + ', 1fr)';
+  for (var i = 0; i < N; i++) {
     var c = document.createElement('div');
     c.className = 'cell'; c.style.width = cs + 'px'; c.style.height = cs + 'px';
-    c.dataset.l = 'ABCDEF'[i]; c.dataset.k = 'c' + i;
+    c.dataset.l = LET[i]; c.dataset.k = 'c' + i;
     grid.appendChild(c); cells.push(c);
     var s = document.createElement('div');
     s.className = 'slot'; s.dataset.k = 't' + i;
     tray.appendChild(s); slots.push(s);
   }
   function holder(k) { return k[0] === 'c' ? cells[+k.slice(1)] : slots[+k.slice(1)]; }
-  function at(k) { for (var p = 1; p <= 6; p++) if (where[p] === k) return p; return 0; }
+  function at(k) { for (var p = 1; p <= N; p++) if (where[p] === k) return p; return 0; }
   function put(p, k) {
     var h = holder(k), el = pieces[p];
     h.appendChild(el);
@@ -112,13 +116,13 @@
     refresh();
   }
   function arrange(g) {
-    for (var p = 1; p <= 6; p++) put(p, 't' + (p - 1));
-    if (g && /^[1-6]{6}$/.test(g)) for (var i = 0; i < 6; i++) put(+g[i], 'c' + i);
+    for (var p = 1; p <= N; p++) put(p, 't' + (p - 1));
+    if (okGuess(g)) for (var i = 0; i < N; i++) put(+g[i], 'c' + i);
     refresh();
   }
   function answer() {
     var s = '';
-    for (var i = 0; i < 6; i++) { var p = at('c' + i); if (!p) return null; s += p; }
+    for (var i = 0; i < N; i++) { var p = at('c' + i); if (!p) return null; s += p; }
     return s;
   }
   function refresh() {
@@ -142,7 +146,7 @@
     return null;
   }
   function clearOver() { var o = document.querySelectorAll('.over'); for (var i = 0; i < o.length; i++) o[i].classList.remove('over'); }
-  for (var p = 1; p <= 6; p++) (function (p) {
+  for (var p = 1; p <= N; p++) (function (p) {
     var el = document.createElement('div');
     el.className = 'piece';
     var n = document.createElement('span'); n.className = 'n'; n.textContent = p; el.appendChild(n);
@@ -195,7 +199,7 @@
     if (e.target !== h) return;            // 조각 위 누름은 조각이 처리
     if (sel) { var s = sel; select(0); move(s, h.dataset.k); }
   }
-  for (var i = 0; i < 6; i++) { cells[i].addEventListener('click', tapHolder); slots[i].addEventListener('click', tapHolder); }
+  for (var i = 0; i < N; i++) { cells[i].addEventListener('click', tapHolder); slots[i].addEventListener('click', tapHolder); }
 
   function sendOut(obj) {
     var s = JSON.stringify(obj);
@@ -208,7 +212,7 @@
   $('skip').addEventListener('click', function () { sendOut({ id: pid, skip: 1 }); });
   $('drop').addEventListener('click', function () { sendOut({ id: pid, drop: 1 }); });
   $('reset').addEventListener('click', function () { select(0); arrange(guess); });
-  if (!/^[1-6]{6}$/.test(guess)) $('reset').textContent = '처음으로';
+  if (!okGuess(guess)) $('reset').textContent = '처음으로';
 
   var img = new Image();
   img.onload = function () { arrange(guess); };
